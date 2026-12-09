@@ -163,6 +163,7 @@ type sshSession struct {
 
 	mu       sync.Mutex
 	user     string
+	server   *ssh.ServerConn
 	upstream *ssh.Client
 	sessions atomic.Int64
 }
@@ -195,19 +196,23 @@ func (st *sshSession) serve() {
 	}
 	_ = st.client.SetDeadline(time.Time{})
 	defer conn.Close()
-	upstream := st.upstreamClient()
-	if upstream == nil {
-		return
-	}
-	defer upstream.Close()
-	go func() { _ = upstream.Wait(); conn.Close() }()
+	st.mu.Lock()
+	st.server = conn
+	st.mu.Unlock()
+	// The host is dialed when a session first needs it, so that a host that
+	// cannot be reached is an error the caller reads, not a refused login.
+	defer func() {
+		if upstream := st.upstreamClient(); upstream != nil {
+			upstream.Close()
+		}
+	}()
 	go st.globalRequests(requests)
 	var channelsDone sync.WaitGroup
 	for newChannel := range channels {
 		channelsDone.Add(1)
 		go func() {
 			defer channelsDone.Done()
-			st.channel(newChannel, upstream)
+			st.channel(newChannel)
 		}()
 	}
 	channelsDone.Wait()
@@ -219,30 +224,47 @@ func (st *sshSession) upstreamClient() *ssh.Client {
 	return st.upstream
 }
 
-// login asks policy whether this caller may open the SSH connection as user,
-// then opens the connection to the host as that user.
+// login asks policy whether this caller may open the SSH connection as user.
+// The connection to the host is made later, by upstreamFor.
 func (st *sshSession) login(user string) error {
-	if st.upstreamClient() != nil || user == "" || len(user) > maxSSHUser || !safeLabel(user) {
+	if st.sshUser() != "" || user == "" || len(user) > maxSSHUser || !safeLabel(user) {
 		return errors.New("login refused")
 	}
 	if !st.decide(&policy.SSHInput{User: user, Request: policy.SSHLogin}, true) {
 		return errors.New("login refused")
 	}
-	g := st.g
+	st.mu.Lock()
+	st.user = user
+	st.mu.Unlock()
+	return nil
+}
+
+// upstreamFor returns the connection to the host, which it makes as the user
+// the caller logged in as when no session has made it yet. A failure is logged
+// and returned as a short reason for the caller's channel open to carry. A later
+// session tries again, so a host that comes up is used without a new login.
+func (st *sshSession) upstreamFor() (*ssh.Client, string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.upstream != nil {
+		return st.upstream, ""
+	}
+	g, user := st.g, st.user
+	step := &policy.SSHInput{User: user, Request: policy.SSHSession}
 	s := g.current.Load()
 	var up *upstream
 	if s != nil {
 		up = s.upstreams[st.dest.key()]
 	}
 	if up == nil || up.SSH == nil {
-		return errors.New("login refused")
+		return nil, "the host is no longer configured"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), g.opts.RequestTimeout)
 	defer cancel()
 	conn, err := g.dialDestination(ctx, st.dial, st.dest, st.addresses)
 	if err != nil {
-		st.note(&policy.SSHInput{User: user, Request: policy.SSHLogin}, "upstream_unavailable", http.StatusBadGateway)
-		return errors.New("login refused")
+		st.note(step, "upstream_unavailable", http.StatusBadGateway)
+		return nil, "the host cannot be reached"
 	}
 	config := &ssh.ClientConfig{
 		User:              user,
@@ -255,14 +277,20 @@ func (st *sshSession) login(user string) error {
 	sshConn, channels, requests, err := ssh.NewClientConn(conn, st.dest.key(), config)
 	if err != nil {
 		conn.Close()
-		st.note(&policy.SSHInput{User: user, Request: policy.SSHLogin}, "upstream_rejected", http.StatusBadGateway)
-		return errors.New("login refused")
+		st.note(step, "upstream_rejected", http.StatusBadGateway)
+		return nil, "the host refused the login or presented an unexpected key"
 	}
 	_ = conn.SetDeadline(time.Time{})
-	st.mu.Lock()
-	st.user, st.upstream = user, ssh.NewClient(sshConn, channels, requests)
-	st.mu.Unlock()
-	return nil
+	client := ssh.NewClient(sshConn, channels, requests)
+	st.upstream = client
+	server := st.server
+	go func() {
+		_ = client.Wait()
+		if server != nil {
+			server.Close()
+		}
+	}()
+	return client, ""
 }
 
 func pinnedHostKeys(keys []ssh.PublicKey) ssh.HostKeyCallback {
@@ -324,7 +352,7 @@ func sanitize(s string) string {
 }
 
 // channel handles one channel the caller opens. Only a session is relayed.
-func (st *sshSession) channel(newChannel ssh.NewChannel, upstream *ssh.Client) {
+func (st *sshSession) channel(newChannel ssh.NewChannel) {
 	switch newChannel.ChannelType() {
 	case "session":
 		if st.sessions.Add(1) > maxSSHSessions {
@@ -337,9 +365,14 @@ func (st *sshSession) channel(newChannel ssh.NewChannel, upstream *ssh.Client) {
 			_ = newChannel.Reject(ssh.Prohibited, "denied by policy")
 			return
 		}
+		upstream, reason := st.upstreamFor()
+		if upstream == nil {
+			_ = newChannel.Reject(ssh.ConnectionFailed, "pdp: "+reason)
+			return
+		}
 		upChannel, upRequests, err := upstream.OpenChannel("session", nil)
 		if err != nil {
-			_ = newChannel.Reject(ssh.ConnectionFailed, "the host refused the session")
+			_ = newChannel.Reject(ssh.ConnectionFailed, "pdp: the host refused the session")
 			return
 		}
 		channel, requests, err := newChannel.Accept()
