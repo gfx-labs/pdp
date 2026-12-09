@@ -44,6 +44,9 @@ func runtimeAuth(c config.Config, source *auth.SPIFFE) (auth.Authenticator, erro
 // connections. The DNS server is not part of a snapshot, so a reload that
 // changes which names it intercepts is rejected.
 func sameRuntime(a, b config.Config) bool {
+	if !reflect.DeepEqual(a.Dialers, b.Dialers) || !reflect.DeepEqual(a.SSH, b.SSH) {
+		return false
+	}
 	if a.Transport.UnixSocket != b.Transport.UnixSocket || a.Transport.SocketMode != b.Transport.SocketMode || a.CAFile != b.CAFile || !reflect.DeepEqual(a.Limits, b.Limits) {
 		return false
 	}

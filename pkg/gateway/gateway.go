@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/gfx-labs/pdp/pkg/auth"
 	"github.com/gfx-labs/pdp/pkg/credential"
 	"github.com/gfx-labs/pdp/pkg/intercept"
@@ -50,6 +52,12 @@ type Upstream struct {
 	// TokenPaths are token endpoints answered locally with the placeholder, so
 	// a refresh never returns a real token to the workload.
 	TokenPaths []string
+	// Dial names an entry of Options.Dialers. The destination is then sent to
+	// that dialer by name and not resolved, so policy is asked once, without
+	// addresses. Only SSH and Tunnel upstreams may name one.
+	Dial string
+	// SSH makes the upstream an SSH destination, see SSHUpstream.
+	SSH *SSHUpstream
 }
 
 type SnapshotConfig struct {
@@ -111,6 +119,12 @@ func NewSnapshot(c SnapshotConfig) (*Snapshot, error) {
 		}
 		if u.REST != nil && u.GraphQL != nil {
 			return nil, errors.New("upstream cannot pin both a REST and a GraphQL schema")
+		}
+		if u.SSH != nil && (u.Tunnel || u.AllowHTTP || len(u.Bindings) != 0 || entry.strict() || len(u.TokenPaths) != 0 || len(u.PolicyHeaders) != 0 || len(u.SSH.HostKeys) == 0) {
+			return nil, errors.New("an ssh upstream needs host keys and cannot be a tunnel or have a binding, schema, token path or policy header")
+		}
+		if u.Dial != "" && u.SSH == nil && !u.Tunnel {
+			return nil, errors.New("only an ssh or tunnel upstream may name a dialer")
 		}
 		if u.Tunnel && (u.AllowHTTP || len(u.Bindings) != 0 || entry.strict() || len(u.TokenPaths) != 0) {
 			return nil, errors.New("a tunnel upstream cannot have a binding, schema or token path")
@@ -232,6 +246,13 @@ type Options struct {
 	DisableUpstreamReuse bool
 	// RootCAs supplies explicit trust for private HTTPS upstreams. Nil uses system roots.
 	RootCAs *x509.CertPool
+	// Dialers connect to destinations that name one in their upstream entry.
+	// The address is the destination's own HOST:PORT, which the dialer's proxy
+	// resolves.
+	Dialers map[string]func(ctx context.Context, network, address string) (net.Conn, error)
+	// SSHHostKey is the host key that PDP presents to a caller of an SSH
+	// upstream. Without it an SSH upstream refuses every CONNECT.
+	SSHHostKey ssh.Signer
 	// Interception signs leaf certificates for CONNECT and transparent TLS.
 	// Without it only tunnel upstreams and absolute-form requests are served.
 	Interception *intercept.Authority
@@ -262,6 +283,8 @@ type AuditEvent struct {
 	BytesSent      int64     `json:"bytes_sent,omitempty"`
 	BytesReceived  int64     `json:"bytes_received,omitempty"`
 	DurationMS     int64     `json:"duration_ms"`
+	// SSH is set on the events of an SSH session, one for each decision.
+	SSH *SSHAudit `json:"ssh,omitempty"`
 }
 
 type Metrics struct {
@@ -287,6 +310,7 @@ type Gateway struct {
 	denied    atomic.Uint64
 	failed    atomic.Uint64
 	inflight  atomic.Int64
+	ssh       sshSlots
 }
 
 type pinKey struct{}
@@ -492,7 +516,7 @@ func auditLabel(s string) string {
 }
 
 // Outcomes that mean the caller got what it asked for.
-var served = map[string]bool{"forwarded": true, "upgraded": true, "tunneled": true, "intercepting": true, "token_answered": true}
+var served = map[string]bool{"ssh": true, "forwarded": true, "upgraded": true, "tunneled": true, "intercepting": true, "token_answered": true}
 
 // exchange is the state of one request while it is authorized and relayed.
 type exchange struct {

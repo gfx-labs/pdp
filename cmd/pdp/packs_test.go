@@ -312,7 +312,7 @@ func fileExists(path string) bool {
 // documented explain input gets the decision its README states.
 func TestDeploymentPacksValidate(t *testing.T) {
 	t.Setenv("CREDENTIALS_DIRECTORY", "/run/credentials/pdp.service")
-	for _, name := range []string{"github-spiffe", "systemd", "egress", "subscription", "kubernetes"} {
+	for _, name := range []string{"github-spiffe", "systemd", "egress", "subscription", "kubernetes", "ssh"} {
 		if err := run([]string{"validate", "--config", packConfig(t, name)}, io.Discard, io.Discard); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -327,6 +327,19 @@ func TestDeploymentPacksValidate(t *testing.T) {
 		"subscription/explain/granted-account.json":            true,
 		"subscription/explain/other-accounts-placeholder.json": false,
 		"subscription/explain/no-placeholder.json":             false,
+		"ssh/explain/allowed-connect.yaml":                     true,
+		"ssh/explain/allowed-login.yaml":                       true,
+		"ssh/explain/allowed-exec.yaml":                        true,
+		"ssh/explain/allowed-env.yaml":                         true,
+		"ssh/explain/denied-other-workload.yaml":               false,
+		"ssh/explain/denied-root.yaml":                         false,
+		"ssh/explain/denied-other-command.yaml":                false,
+		"ssh/explain/denied-second-command.yaml":               false,
+		"ssh/explain/denied-shell.yaml":                        false,
+		"ssh/explain/denied-port-forward.yaml":                 false,
+		"ssh/explain/denied-agent.yaml":                        false,
+		"ssh/explain/denied-other-host.yaml":                   false,
+		"ssh/explain/denied-no-dialer.yaml":                    false,
 		"kubernetes/explain/spiffe-workload.json":              true,
 		"kubernetes/explain/steered-read.json":                 true,
 		"kubernetes/explain/steered-credentialed-host.json":    false,

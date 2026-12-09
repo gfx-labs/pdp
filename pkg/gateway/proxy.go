@@ -419,6 +419,9 @@ func (x *exchange) connect(identity auth.Identity, outer *http.Request) (after f
 		return nil
 	}
 	x.event.Host, x.event.Port = auditLabel(dest.host), dest.port
+	if up := x.s.upstreams[dest.key()]; up != nil && up.SSH != nil {
+		return x.connectSSH(identity, outer, dest, up)
+	}
 	if up := x.s.upstreams[dest.key()]; up != nil && up.Tunnel {
 		release, ok := x.admit()
 		if !ok {
@@ -429,11 +432,14 @@ func (x *exchange) connect(identity auth.Identity, outer *http.Request) (after f
 			Destination: policy.Destination{Scheme: "tcp", Host: dest.host, Port: dest.port}}
 		ctx, cancel := context.WithTimeout(x.r.Context(), g.opts.RequestTimeout)
 		defer cancel()
-		addresses, ok := x.authorize(ctx, &input, true)
+		// A dialer's host is named to its proxy and never resolved here, so
+		// policy has no addresses to look at and is asked once.
+		input.Destination.Dial = up.Dial
+		addresses, ok := x.authorize(ctx, &input, up.Dial == "")
 		if !ok {
 			return nil
 		}
-		backend, err := g.dialPinned(context.WithValue(ctx, pinKey{}, addresses), "tcp", dest.key())
+		backend, err := g.dialDestination(ctx, up.Dial, dest, addresses)
 		if err != nil {
 			x.fail(http.StatusBadGateway, "upstream_unavailable")
 			return nil

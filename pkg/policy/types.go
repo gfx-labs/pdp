@@ -9,6 +9,26 @@ const (
 	ProtocolHTTP      = "http"
 	ProtocolWebSocket = "websocket"
 	ProtocolTunnel    = "tunnel"
+	// ProtocolSSH is an SSH connection that the gateway terminates inside a
+	// CONNECT, so every request of the session reaches policy.
+	ProtocolSSH = "ssh"
+)
+
+// SSH request kinds. A decision is made for each: the CONNECT that opens the
+// session, the login, and every channel or request after it.
+const (
+	SSHConnect      = "connect"
+	SSHLogin        = "login"
+	SSHSession      = "session"
+	SSHExec         = "exec"
+	SSHShell        = "shell"
+	SSHSubsystem    = "subsystem"
+	SSHPty          = "pty-req"
+	SSHEnv          = "env"
+	SSHX11          = "x11-req"
+	SSHAuthAgent    = "auth-agent"
+	SSHDirectTCPIP  = "direct-tcpip"
+	SSHTCPIPForward = "tcpip-forward"
 )
 
 // Identity holds facts the gateway verified. IP is set only for callers that
@@ -30,6 +50,32 @@ type Destination struct {
 	Host      string   `json:"host"`
 	Port      int      `json:"port"`
 	Addresses []string `json:"addresses,omitempty"`
+	// Dial names the dialer that reaches a destination PDP does not resolve
+	// itself, such as a tailnet host. It is absent for a destination that is
+	// resolved and dialed directly.
+	Dial string `json:"dial,omitempty"`
+}
+
+// SSHTarget is the host and port a direct-tcpip channel asks for, or the
+// address a tcpip-forward request asks to listen on.
+type SSHTarget struct {
+	Host string `json:"host"`
+	Port int    `json:"port"`
+}
+
+// SSHInput describes one step of an SSH session. Command is the exact string
+// the client sent. Argv is present only when Command is one simple command, with
+// no expansion, substitution, redirection, pipeline or second command, so that
+// the words are what the remote shell will run. A command that is not simple
+// has no Argv, and a rule that reads Argv does not match it.
+type SSHInput struct {
+	User      string     `json:"user,omitempty"`
+	Request   string     `json:"request"`
+	Command   string     `json:"command,omitempty"`
+	Argv      []string   `json:"argv,omitempty"`
+	Subsystem string     `json:"subsystem,omitempty"`
+	Env       string     `json:"env,omitempty"`
+	Target    *SSHTarget `json:"target,omitempty"`
 }
 
 type Resource struct {
@@ -66,7 +112,8 @@ type OperationInput struct {
 
 // Input is generic for every destination. Plugin, SchemaDigest, Operations and
 // the schema-derived HTTP fields are set only when the upstream pins a schema.
-// Binding is empty when no credential will be injected. HTTP is nil for a tunnel.
+// Binding is empty when no credential will be injected. HTTP is nil for a tunnel
+// and for SSH, and SSH is set only for SSH.
 type Input struct {
 	Version       string            `json:"version"`
 	Identity      Identity          `json:"identity"`
@@ -76,6 +123,7 @@ type Input struct {
 	Plugin        string            `json:"plugin,omitempty"`
 	SchemaDigest  string            `json:"schema_digest,omitempty"`
 	HTTP          *HTTPInput        `json:"http,omitempty"`
+	SSH           *SSHInput         `json:"ssh,omitempty"`
 	Operations    []OperationInput  `json:"operations,omitempty"`
 	GraphQL       []FieldOccurrence `json:"graphql,omitempty"`
 	OperationType string            `json:"operation_type,omitempty"`

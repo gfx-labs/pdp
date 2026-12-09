@@ -28,6 +28,7 @@ func inputValue(input Input) (ast.Value, error) {
 	if len(input.Destination.Addresses) > 0 {
 		destination.add("addresses", b.texts(input.Destination.Addresses))
 	}
+	destination.optional("dial", input.Destination.Dial, &b)
 
 	root := object{}
 	root.text("version", input.Version, &b)
@@ -69,6 +70,24 @@ func inputValue(input Input) (ast.Value, error) {
 			http.add("body", b.dynamic(input.HTTP.Body))
 		}
 		root.add("http", http.term())
+	}
+	if input.SSH != nil {
+		ssh := object{}
+		ssh.optional("user", input.SSH.User, &b)
+		ssh.text("request", input.SSH.Request, &b)
+		ssh.optional("command", input.SSH.Command, &b)
+		if len(input.SSH.Argv) > 0 {
+			ssh.add("argv", b.texts(input.SSH.Argv))
+		}
+		ssh.optional("subsystem", input.SSH.Subsystem, &b)
+		ssh.optional("env", input.SSH.Env, &b)
+		if input.SSH.Target != nil {
+			target := object{}
+			target.text("host", input.SSH.Target.Host, &b)
+			target.add("port", ast.InternedTerm(input.SSH.Target.Port))
+			ssh.add("target", target.term())
+		}
+		root.add("ssh", ssh.term())
 	}
 	if len(input.Operations) > 0 {
 		operations := make([]*ast.Term, 0, len(input.Operations))

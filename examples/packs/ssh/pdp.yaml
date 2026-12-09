@@ -1,0 +1,41 @@
+# Runtime wiring only. Permissions are in policy.rego.
+version: pdp.config/v3
+revision: ssh-v1
+
+transport:
+  spiffe:
+    address: ":8443"
+    workload_api: unix:///spiffe-workload-api/spire-agent.sock
+
+# Where a destination that PDP does not resolve is reached. A userspace
+# tailscaled in the same pod, started with --socks5-server=127.0.0.1:1055,
+# makes the hosts of a tailnet reachable this way. PDP sends the name and the
+# proxy resolves it.
+dialers:
+  tailnet:
+    socks5: 127.0.0.1:1055
+
+# PDP's own SSH host key, which a caller sees inside the CONNECT. PDP creates
+# the file when it serves and it is missing, so the directory must be writable
+# and private to PDP. The caller reached PDP over mTLS, so pinning this key is optional.
+ssh:
+  host_key_file: /var/lib/pdp/ssh/host_key
+
+upstreams:
+  - host: mac-1.example.ts.net
+    port: 22
+    dial: tailnet
+    ssh:
+      # The host's own keys, from "ssh-keyscan" or "tailscale status --json".
+      # PDP refuses a host that presents another key.
+      host_keys:
+        - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINtYrLIrHeJxUXawP1YkCGlx9e+pNyXY1H+O2S2vOZxU
+      max_connections: 4
+
+credentials:
+  providers: {}
+  bindings: {}
+
+policy:
+  modules:
+    - policy.rego

@@ -25,7 +25,7 @@ Go authenticates the caller, reads the destination and normalizes the request. I
 | Transparent HTTP and HTTPS (optional) | Source IP only: `auth_method` `transparent`, `ip` | plain requests steered by PDP's DNS server |
 
 - **Absolute-form.** The request line carries the full URL, for example `GET https://api.github.com/repos/o/r HTTP/1.1`. PDP makes the TLS connection to the destination. No interception CA is needed. `pdp request` uses this form.
-- **`CONNECT host:port`.** This is what a client with `HTTPS_PROXY` sends. PDP terminates the inner TLS with a leaf certificate signed by the `interception` CA and authorizes each request inside. An upstream with `"tls": "tunnel"` is relayed unread instead. Without an interception CA, `CONNECT` works only for tunnel upstreams.
+- **`CONNECT host:port`.** This is what a client with `HTTPS_PROXY` sends. PDP terminates the inner TLS with a leaf certificate signed by the `interception` CA and authorizes each request inside. An upstream with `"tls": "tunnel"` is relayed unread instead. An upstream with an `ssh` entry makes PDP the SSH server inside the `CONNECT`, so that every step of an SSH session is a decision ([docs/ssh.md](docs/ssh.md)). Without an interception CA, `CONNECT` works only for tunnel and SSH upstreams.
 - **Transparent.** PDP's DNS server answers configured names with PDP's address. The client connects to PDP believing it reached the destination. The destination comes from `Host` and, on TLS, from SNI, which must agree. Source IP is the only identity.
 
 ## Start with a pack
@@ -70,7 +70,7 @@ allow if {
 - Every module uses `package pdp.authz`. Only a boolean `allow` authorizes. An undefined, malformed or failing evaluation denies.
 - Optional `reasons` and `matched_rules` are sets of strings shown by `pdp explain`. `matched_rules` also appears in audit events.
 - `input.identity` carries verified facts: `id` (`uid:<n>`, the SPIFFE ID, or `ip:<address>`), `auth_method` (`unix`, `spiffe` or `transparent`), and `uid`, `spiffe_id` or `ip`. The policy must name the callers it allows. Any UID that can open the socket, any workload in a trusted SPIFFE domain and any address that reaches a transparent listener reaches the policy and is refused only by default deny.
-- `input.protocol` is `http`, `websocket` or `tunnel`. `input.destination` has `scheme`, `host` (lower case, no trailing dot), `port` and `addresses`.
+- `input.protocol` is `http`, `websocket`, `tunnel` or `ssh`. `input.destination` has `scheme`, `host` (lower case, no trailing dot), `port`, `addresses`, and `dial` for a destination that a dialer reaches. For `ssh`, `input.ssh` describes the step ([docs/ssh.md](docs/ssh.md#policy-input)).
 - Policy runs before DNS resolution without `addresses`, then again with the addresses resolved for the request. A new upstream connection is dialed only to those. A request that reuses an open connection goes to the address it was dialed to, unless `limits.disable_upstream_reuse` is set. A name the first evaluation denies is never resolved. Compare addresses with `net.cidr_contains` to refuse loopback, link-local or private ranges.
 - `input.binding` is the credential that will be injected, absent when none will be. Allow a binding only for the callers that may use it.
 - On an upstream with a schema, `input.plugin` is the schema name and `input.schema_digest` its digest. Compare the digest to a reviewed value so a changed schema denies until you review it. REST requests add `input.operations` and `input.http.path_params`, `normalized_query` and `body`. GraphQL requests add `input.graphql`, one entry per selected field.
@@ -91,9 +91,10 @@ bin/pdp forward --listen 127.0.0.1:3128 \
   --workload-api unix:///spiffe-workload-api/spire-agent.sock \
   --gateway pdp.example.svc:8443 --gateway-id spiffe://example.org/ns/x/sa/pdp
 bin/pdp forward --check --listen 127.0.0.1:3128
+ssh -o ProxyCommand='pdp connect --proxy 127.0.0.1:3128 %h %p' p7@mac-1.example.ts.net xcrun simctl list
 ```
 
-`catalog` prints the schema digest and each operation's request contract. `schema diff` reports added, removed and changed operations. `explain` takes a trusted `pdp.authz/v2` input for administrator debugging. It is not a caller endpoint and contacts nothing. A denied explanation is normal output. `request` sends one absolute-form request over the Unix socket and exits nonzero on a non-2xx response. `forward` is for a client that knows only `HTTPS_PROXY=http://host:port`: it accepts on a loopback port and relays each connection, unread, over SPIFFE mTLS to a PDP SPIFFE listener. With `--check` it only tests that a forwarder accepts connections on the address, for a Kubernetes `exec` probe. See [deployment](docs/deployment.md#local-forwarder-for-clients-without-a-client-certificate).
+`catalog` prints the schema digest and each operation's request contract. `schema diff` reports added, removed and changed operations. `explain` takes a trusted `pdp.authz/v2` input for administrator debugging. It is not a caller endpoint and contacts nothing. A denied explanation is normal output. `request` sends one absolute-form request over the Unix socket and exits nonzero on a non-2xx response. `forward` is for a client that knows only `HTTPS_PROXY=http://host:port`: it accepts on a loopback port and relays each connection, unread, over SPIFFE mTLS to a PDP SPIFFE listener. With `--check` it only tests that a forwarder accepts connections on the address, for a Kubernetes `exec` probe. `connect` sends one `CONNECT host:port` to a forwarder or a Unix socket and relays standard input and output, so that it can be the `ProxyCommand` of `ssh`. See [deployment](docs/deployment.md#local-forwarder-for-clients-without-a-client-certificate).
 
 `SIGHUP` validates and atomically publishes a new snapshot: policy, upstreams, schemas, credential bindings and adapters together. Use a new revision for each update. A failed reload keeps the previous snapshot. Removing a caller from the policy and reloading revokes it for every request that starts afterward, including requests inside an open `CONNECT`. An open tunnel or streamed response keeps the old snapshot until it ends or `limits.stream_timeout` passes. An upgraded WebSocket keeps its snapshot until either peer closes, without a duration or idle timeout. Listeners, interception, DNS, `ca_file` and limits need a restart.
 
@@ -107,6 +108,7 @@ bin/pdp forward --check --listen 127.0.0.1:3128
 ## More
 
 - [Forward proxy behavior](docs/forward-proxy.md)
+- [SSH through PDP](docs/ssh.md)
 - [Packs](examples/README.md)
 - [Configuration and limits](docs/configuration.md)
 - [systemd, Kubernetes and Workload API setup](docs/deployment.md)

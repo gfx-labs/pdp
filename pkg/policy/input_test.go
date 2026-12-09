@@ -43,6 +43,21 @@ func TestInputValueMatchesJSON(t *testing.T) {
 			HTTP:        &HTTPInput{PathParams: map[string]string{}, Query: map[string][]string{}, NormalizedQuery: map[string]any{}, Body: false},
 			Operations:  []OperationInput{}, GraphQL: []FieldOccurrence{}, Variables: map[string]any{},
 		},
+		"ssh-exec": {
+			Version: InputVersion, Identity: Identity{ID: "spiffe://example.org/w", AuthMethod: "spiffe", SPIFFEID: "spiffe://example.org/w"}, Protocol: ProtocolSSH,
+			Destination: Destination{Scheme: "ssh", Host: "mac.example.test", Port: 22, Dial: "tailnet"},
+			SSH:         &SSHInput{User: "p7", Request: SSHExec, Command: "xcrun simctl list", Argv: []string{"xcrun", "simctl", "list"}},
+		},
+		"ssh-every-field": {
+			Version: InputVersion, Identity: Identity{ID: "uid:1"}, Protocol: ProtocolSSH,
+			Destination: Destination{Scheme: "ssh", Host: "mac.example.test", Port: 22, Addresses: []string{"192.0.2.9"}},
+			SSH: &SSHInput{User: "p7", Request: SSHDirectTCPIP, Command: "bad\xffbytes", Argv: []string{"a", "b\xff"}, Subsystem: "sftp", Env: "LANG",
+				Target: &SSHTarget{Host: "localhost", Port: 8081}},
+		},
+		"ssh-connect": {
+			Version: InputVersion, Identity: Identity{ID: "uid:1"}, Protocol: ProtocolSSH,
+			Destination: Destination{Scheme: "ssh", Host: "mac.example.test", Port: 22}, SSH: &SSHInput{Request: SSHConnect},
+		},
 		"tunnel": {
 			Version: InputVersion, Identity: Identity{ID: "ip:10.0.0.1"}, Protocol: ProtocolTunnel,
 			Destination: Destination{Scheme: "tcp", Host: "db.example.test", Port: 5432},

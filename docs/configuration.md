@@ -105,6 +105,15 @@ A steered name gets an authoritative answer with a 30-second TTL. Any other name
 
 `refuse` is not enforcement by itself, since a client can connect to an IP literal. Block direct egress from the workload. The set of steered names is fixed at startup. A reload that changes it is rejected.
 
+### Dialers and SSH
+
+```json
+"dialers": {"tailnet": {"socks5": "127.0.0.1:1055"}},
+"ssh": {"host_key_file": "/var/lib/pdp/ssh/host_key"}
+```
+
+A dialer connects to destinations that PDP cannot resolve or route itself. `socks5` is the address of a SOCKS5 proxy, normally a userspace `tailscaled` on loopback in the same pod. PDP gives the proxy the destination's name, so a name that only the proxy can resolve works. `ssh.host_key_file` is PDP's own host key for the SSH it serves inside a `CONNECT`. PDP creates an Ed25519 key there when it serves and the file is missing, logs the public key as `ssh_host_key`, and refuses a key that group or others can read. Validation never creates it. Dialers and `ssh` need a restart to change.
+
 ### Upstreams
 
 An upstream entry matches one exact host and port. It attaches behavior to that destination. It does not allow it. A destination with no entry still reaches policy, with no binding and no schema.
@@ -114,6 +123,8 @@ An upstream entry matches one exact host and port. It attaches behavior to that 
 | `host` | Required. Lower-case host name or IP address, no trailing dot. |
 | `port` | Default 443. |
 | `tls` | `intercept` (default) or `tunnel`. A tunnel entry is relayed unread after `CONNECT` and cannot have a binding, schema or token path. An absolute-form or transparent request to a tunnel entry is refused with `400`. |
+| `dial` | Name of an entry in `dialers`. PDP sends the destination's name to that dialer and does not resolve it, so policy is asked once, with `destination.dial` and no `addresses`. Only `ssh` and `tls: tunnel` entries may name one. |
+| `ssh` | Makes the entry an SSH destination: `host_keys` (one to eight public keys in `authorized_keys` format, which the host must present one of) and `max_connections` (default 8). PDP is the SSH server inside the `CONNECT` and an SSH client to the host. Needs `port` and `ssh.host_key_file`, and excludes `tls`, bindings, schemas and token paths. See [ssh.md](ssh.md). |
 | `binding` or `bindings` | One credential binding, or several. Not both. With several bindings, or with `token_paths`, every binding needs its own `placeholder`. |
 | `schema` | Name of an entry in `schemas`. Turns on strict validation, see [Request forms and handling](#request-forms-and-handling). |
 | `graphql_path` | The only path a GraphQL schema upstream accepts. Default `/graphql`. Needs a schema. |
@@ -201,8 +212,10 @@ Go builds `input` (`pdp.authz/v2`) from verified facts and the request:
 | `identity.uid` | Kernel peer UID, `unix` only |
 | `identity.spiffe_id` | Verified SPIFFE ID, `spiffe` only |
 | `identity.ip` | Source address, `transparent` only |
-| `protocol` | `http`, `websocket` or `tunnel` |
-| `destination.scheme` | `https` or `http`, or `tcp` for a tunnel |
+| `protocol` | `http`, `websocket`, `tunnel` or `ssh` |
+| `destination.scheme` | `https` or `http`, `tcp` for a tunnel, or `ssh` |
+| `destination.dial` | The dialer that reaches the destination. Absent for a destination PDP resolves and dials itself. |
+| `ssh.request`, `ssh.user`, `ssh.command`, `ssh.argv`, `ssh.subsystem`, `ssh.env`, `ssh.target` | SSH only, one step of a session, see [ssh.md](ssh.md#policy-input) |
 | `destination.host`, `destination.port` | Lower-case host without a trailing dot, and port |
 | `destination.addresses` | Addresses that will be dialed. Absent on the first evaluation. |
 | `binding` | The credential that will be injected. Absent when none will be. |
@@ -258,7 +271,7 @@ Authentication runs first. It fails with `401 unauthenticated` when the Unix pee
 
 When a streamed response has started and the credential appears in it, PDP can no longer send a status. It closes the connection, and the audit event records `credential_reflected` with status 502.
 
-`pdp serve` writes one JSON audit event per request to stderr with `time`, `snapshot`, `principal`, `protocol`, `host`, `port`, `binding`, `plugin`, `operation`, `operations`, `policy_revision`, `schema_digest`, `matched_rules`, `outcome`, `status`, `bytes_sent`, `bytes_received` and `duration_ms`. `principal` holds `identity.id`. Served outcomes are `forwarded`, `upgraded`, `tunneled`, `intercepting` (the `CONNECT` itself) and `token_answered`. Events carry identifiers, rule names and byte counts, never request values or credentials.
+`pdp serve` writes one JSON audit event per request to stderr with `time`, `snapshot`, `principal`, `protocol`, `host`, `port`, `binding`, `plugin`, `operation`, `operations`, `policy_revision`, `schema_digest`, `matched_rules`, `outcome`, `status`, `bytes_sent`, `bytes_received` and `duration_ms`. `principal` holds `identity.id`. Served outcomes are `forwarded`, `upgraded`, `tunneled`, `intercepting` (the `CONNECT` itself) and `token_answered`. Events carry identifiers, rule names and byte counts, never request values or credentials. The one exception is SSH: its events add an `ssh` object with the user, the request and the command, because the command is what a reader of the log needs (see [ssh.md](ssh.md#audit)).
 
 ## Supported schema surface
 

@@ -24,6 +24,7 @@ Commands:
   catalog     Print a schema operation catalog as JSON
   schema diff Compare two schema operation catalogs
   request     Send an HTTP request to a URL through the local Unix gateway socket
+  connect     Open a CONNECT through a PDP listener and relay stdin and stdout, as the ProxyCommand of ssh
   forward     Relay a loopback TCP port to a PDP SPIFFE listener, presenting the workload SVID
 
 Run pdp COMMAND --help for options.
@@ -50,6 +51,8 @@ func run(args []string, out, errout io.Writer) error {
 		return schemaCommand(args[1:], out, errout)
 	case "request":
 		return requestCommand(args[1:], out, errout)
+	case "connect":
+		return connectCommand(args[1:], os.Stdin, out)
 	case "forward":
 		return forwardCommand(args[1:], out, errout)
 	default:
