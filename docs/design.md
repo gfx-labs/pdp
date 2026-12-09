@@ -106,6 +106,10 @@ The `interception` CA signs a short-lived leaf per host so PDP can read requests
 
 The optional DNS server answers only upstream hosts and `dns.intercept` patterns with the gateway address, and forwards or refuses everything else. It is UDP only. Steering and interception do not stop a workload that has a direct route out. Egress must also be blocked outside PDP.
 
+## SSH
+
+An upstream with an `ssh` entry makes PDP the SSH server inside a `CONNECT`, and an SSH client to the host. Go reads the session: it parses each channel and request, and gives a command to policy both as the string the caller sent and, when that is one simple command, as words. Rego decides every step with `input.protocol: "ssh"`. A dialer reaches hosts that PDP cannot resolve, such as a tailnet's. The trust split is the one above: Go authenticates the caller by its certificate on the outer connection, verifies the host key against the pinned keys, and relays channel data unread, and the permission to log in as a user, run a command, open a shell or forward a port is Rego's. See [ssh.md](ssh.md).
+
 ## Reload and revocation
 
 A reload builds a complete new snapshot (policy, schemas, upstreams, bindings, credential manager) and publishes it atomically. A request uses exactly one snapshot. After `reload_applied` for a revision, every request that begins afterward uses it, including new requests inside an open intercepted `CONNECT`. A request already running keeps its snapshot. For a relayed HTTP stream or tunnel that lasts until it ends or `stream_timeout` passes. An upgraded WebSocket keeps its snapshot until either peer closes. There is no positive authorization cache, so a warm provider token cannot outlive a policy change for new requests.

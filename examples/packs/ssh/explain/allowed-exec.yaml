@@ -1,0 +1,17 @@
+# A simple command that starts with an allowed one.
+version: pdp.authz/v2
+identity:
+  id: spiffe://example.org/ns/builds/sa/ios-worker
+  auth_method: spiffe
+  spiffe_id: spiffe://example.org/ns/builds/sa/ios-worker
+protocol: ssh
+destination:
+  scheme: ssh
+  host: mac-1.example.ts.net
+  port: 22
+  dial: tailnet
+ssh:
+  request: exec
+  user: p7
+  command: xcrun simctl list -j devices
+  argv: [xcrun, simctl, list, -j, devices]

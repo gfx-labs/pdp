@@ -9,10 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/gfx-labs/pdp/pkg/credential"
 	"github.com/gfx-labs/pdp/pkg/policy"
@@ -33,6 +36,8 @@ type Config struct {
 	Limits       Limits            `json:"limits,omitempty"`
 	Transport    Transport         `json:"transport"`
 	Interception *Interception     `json:"interception,omitempty"`
+	Dialers      map[string]Dialer `json:"dialers,omitempty"`
+	SSH          *SSH              `json:"ssh,omitempty"`
 	DNS          *DNS              `json:"dns,omitempty"`
 	Schemas      map[string]Schema `json:"schemas,omitempty"`
 	Upstreams    []Upstream        `json:"upstreams,omitempty"`
@@ -90,6 +95,31 @@ type DNS struct {
 	Resolver  string   `json:"resolver,omitempty"`
 }
 
+// Dialer reaches destinations that PDP cannot resolve or route itself, such as
+// the hosts of a tailnet. Socks5 is the address of a SOCKS5 proxy, normally a
+// userspace tailscaled on loopback in the same pod. PDP sends the destination
+// name to the proxy and does not resolve it.
+type Dialer struct {
+	Socks5 string `json:"socks5"`
+}
+
+// SSH holds what PDP needs to terminate SSH inside CONNECT for the upstreams
+// that have an ssh entry. HostKeyFile is PDP's own host key. PDP creates it
+// when serving and the file is missing. It is never created by validation.
+type SSH struct {
+	HostKeyFile string `json:"host_key_file"`
+}
+
+// UpstreamSSH makes an upstream an SSH destination. PDP terminates the
+// caller's SSH inside the CONNECT, asks policy about every step, and opens its
+// own SSH connection to the host. HostKeys are the host's public keys in
+// authorized_keys format. A connection to a host that presents none of them
+// fails. MaxConnections bounds the open connections to this host.
+type UpstreamSSH struct {
+	HostKeys       []string `json:"host_keys"`
+	MaxConnections int      `json:"max_connections,omitempty"`
+}
+
 type SPIFFE struct {
 	Address     string `json:"address"`
 	WorkloadAPI string `json:"workload_api"`
@@ -110,6 +140,13 @@ type Upstream struct {
 	AllowHTTP bool `json:"allow_http,omitempty"`
 	// TLS is "intercept" (default) or "tunnel".
 	TLS string `json:"tls,omitempty"`
+	// Dial names a dialer. The destination is then not resolved by PDP, and
+	// policy is asked once, without addresses. Only ssh and tunnel upstreams
+	// may name one.
+	Dial string `json:"dial,omitempty"`
+	// SSH terminates SSH for this destination. It excludes tls, bindings,
+	// schemas and token paths.
+	SSH *UpstreamSSH `json:"ssh,omitempty"`
 	// Binding is shorthand for one entry in Bindings.
 	Binding       string   `json:"binding,omitempty"`
 	Bindings      []string `json:"bindings,omitempty"`
@@ -334,6 +371,18 @@ func Load(ctx context.Context, path string) (_ *Loaded, err error) {
 		}
 		c.Credentials.Bindings[name] = b
 	}
+	for name, d := range c.Dialers {
+		host, port, err := net.SplitHostPort(d.Socks5)
+		if name == "" || err != nil || host == "" || port == "" {
+			return nil, errors.New("a dialer needs a name and a socks5 address as HOST:PORT")
+		}
+	}
+	if c.SSH != nil {
+		if c.SSH.HostKeyFile == "" {
+			return nil, errors.New("ssh requires host_key_file")
+		}
+		c.SSH.HostKeyFile = resolve(base, c.SSH.HostKeyFile)
+	}
 	l := &Loaded{Config: c, REST: make(map[string]*schema.RESTSchema), GraphQL: make(map[string]*schema.GraphQLSchema), Catalogs: make(map[string]schema.Catalog)}
 	defer func() {
 		if err != nil {
@@ -388,6 +437,34 @@ func Load(ctx context.Context, path string) (_ *Loaded, err error) {
 				return nil, errors.New("upstream takes binding or bindings, not both")
 			}
 			u.Bindings, u.Binding = []string{u.Binding}, ""
+		}
+		if u.SSH != nil {
+			if u.TLS != "" || u.AllowHTTP || len(u.Bindings) != 0 || u.Schema != "" || u.GraphQLPath != "" || len(u.TokenPaths) != 0 || len(u.Scopes) != 0 || len(u.PolicyHeaders) != 0 {
+				return nil, errors.New("an ssh upstream cannot have tls, a binding, a schema, token paths, scopes or policy headers")
+			}
+			if u.Port == 0 || u.Port > 65535 || len(u.SSH.HostKeys) == 0 || len(u.SSH.HostKeys) > 8 || u.SSH.MaxConnections < 0 || u.SSH.MaxConnections > 1024 {
+				return nil, errors.New("an ssh upstream needs a port, one to eight host_keys, and max_connections up to 1024")
+			}
+			for _, text := range u.SSH.HostKeys {
+				if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(text)); err != nil {
+					return nil, errors.New("an ssh host key must be a public key in authorized_keys format")
+				}
+			}
+			if c.SSH == nil || c.SSH.HostKeyFile == "" {
+				return nil, errors.New("an ssh upstream needs ssh.host_key_file")
+			}
+			u.TLS = "intercept"
+			if u.SSH.MaxConnections == 0 {
+				u.SSH.MaxConnections = 8
+			}
+		}
+		if u.Dial != "" {
+			if _, ok := c.Dialers[u.Dial]; !ok {
+				return nil, errors.New("upstream names a dialer that is not defined")
+			}
+			if u.SSH == nil && u.TLS != "tunnel" {
+				return nil, errors.New("only an ssh or tunnel upstream may name a dialer")
+			}
 		}
 		if u.TLS == "" {
 			u.TLS = "intercept"

@@ -177,11 +177,15 @@ func validEnvelope(input Input) bool {
 	}
 	switch input.Protocol {
 	case ProtocolHTTP, ProtocolWebSocket:
-		if input.HTTP == nil || (input.Destination.Scheme != "http" && input.Destination.Scheme != "https") {
+		if input.HTTP == nil || input.SSH != nil || (input.Destination.Scheme != "http" && input.Destination.Scheme != "https") {
 			return false
 		}
 	case ProtocolTunnel:
-		if input.HTTP != nil || input.Destination.Scheme != "tcp" || input.Plugin != "" || input.Binding != "" {
+		if input.HTTP != nil || input.SSH != nil || input.Destination.Scheme != "tcp" || input.Plugin != "" || input.Binding != "" {
+			return false
+		}
+	case ProtocolSSH:
+		if input.HTTP != nil || input.SSH == nil || input.SSH.Request == "" || input.Destination.Scheme != "ssh" || input.Plugin != "" || input.Binding != "" {
 			return false
 		}
 	default:

@@ -12,6 +12,7 @@ A pack is a complete, runnable configuration in one directory. Copy it, edit the
 | [github-spiffe](packs/github-spiffe/README.md) | SPIFFE ID | Read one repository. Kubernetes manifest included. |
 | [systemd](packs/systemd/README.md) | Unix UID | Same policy as minimal, with service and socket units and a systemd credential. |
 | [egress](packs/egress/README.md) | Unix UID | Host, method and tunnel allowlist for any destination. No credential, no schema. |
+| [ssh](packs/ssh/README.md) | SPIFFE ID | SSH to a build host through a tailnet dialer: one user, a short list of commands, no shell and no forwarding. |
 | [subscription](packs/subscription/README.md) | Unix UID | Two accounts on one host, picked by placeholder and granted per caller. Local token endpoint. |
 | [kubernetes](packs/kubernetes/README.md) | SPIFFE ID or pod IP | Credentialed calls for SVID holders, credential-free reads for DNS-steered pods. cert-manager, trust-manager and NetworkPolicy manifests. |
 

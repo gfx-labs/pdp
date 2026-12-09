@@ -8,11 +8,15 @@ import (
 	"flag"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/net/proxy"
 
 	"github.com/gfx-labs/pdp/pkg/auth"
 	"github.com/gfx-labs/pdp/pkg/config"
@@ -67,8 +71,19 @@ func validateTransport(c config.Config) error {
 func snapshot(l *config.Loaded, a auth.Authenticator) (*gateway.Snapshot, error) {
 	upstreams := make([]gateway.Upstream, 0, len(l.Config.Upstreams))
 	for _, u := range l.Config.Upstreams {
-		upstreams = append(upstreams, gateway.Upstream{Host: u.Host, Port: u.Port, AllowHTTP: u.AllowHTTP, Tunnel: u.TLS == "tunnel", Bindings: u.Bindings, Scopes: u.Scopes, PolicyHeaders: u.PolicyHeaders,
-			Plugin: u.Schema, REST: l.REST[u.Schema], GraphQL: l.GraphQL[u.Schema], GraphQLPath: u.GraphQLPath, TokenPaths: u.TokenPaths})
+		entry := gateway.Upstream{Host: u.Host, Port: u.Port, AllowHTTP: u.AllowHTTP, Tunnel: u.TLS == "tunnel", Bindings: u.Bindings, Scopes: u.Scopes, PolicyHeaders: u.PolicyHeaders,
+			Plugin: u.Schema, REST: l.REST[u.Schema], GraphQL: l.GraphQL[u.Schema], GraphQLPath: u.GraphQLPath, TokenPaths: u.TokenPaths, Dial: u.Dial}
+		if u.SSH != nil {
+			entry.SSH = &gateway.SSHUpstream{MaxConnections: u.SSH.MaxConnections}
+			for _, text := range u.SSH.HostKeys {
+				key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(text))
+				if err != nil {
+					return nil, errors.New("invalid ssh host key")
+				}
+				entry.SSH.HostKeys = append(entry.SSH.HostKeys, key)
+			}
+		}
+		upstreams = append(upstreams, entry)
 	}
 	return gateway.NewSnapshot(gateway.SnapshotConfig{Version: l.Config.Revision, Authenticator: a, Upstreams: upstreams, Policy: l.Policy, Credentials: l.Credentials})
 }
@@ -78,6 +93,24 @@ func snapshot(l *config.Loaded, a auth.Authenticator) (*gateway.Snapshot, error)
 func gatewayOptions(l *config.Loaded, serving bool, logger *log.Logger) (gateway.Options, error) {
 	x := l.Config.Limits
 	o := gateway.Options{MaxRequestBytes: x.MaxRequestBytes, MaxResponseBytes: x.MaxResponseBytes, MaxHeaderBytes: x.MaxHeaderBytes, MaxConcurrent: x.MaxConcurrent, RequestTimeout: x.RequestTimeout, StreamTimeout: x.StreamTimeout, DisableUpstreamReuse: x.DisableUpstreamReuse, RootCAs: l.RootCAs}
+	if d := l.Config.Dialers; len(d) > 0 {
+		o.Dialers = make(map[string]func(context.Context, string, string) (net.Conn, error), len(d))
+		for name, dialer := range d {
+			socks, err := proxy.SOCKS5("tcp", dialer.Socks5, nil, &net.Dialer{Timeout: o.RequestTimeout})
+			contextDialer, ok := socks.(proxy.ContextDialer)
+			if err != nil || !ok {
+				return o, errors.New("invalid dialer")
+			}
+			o.Dialers[name] = contextDialer.DialContext
+		}
+	}
+	if s := l.Config.SSH; s != nil && serving {
+		signer, err := loadSSHHostKey(s.HostKeyFile, logger)
+		if err != nil {
+			return o, err
+		}
+		o.SSHHostKey = signer
+	}
 	if i := l.Config.Interception; i != nil && serving {
 		authority, err := intercept.Load(i.CertificateFile, i.KeyFile, logger)
 		if err != nil {

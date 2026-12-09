@@ -1,0 +1,15 @@
+# Agent forwarding.
+version: pdp.authz/v2
+identity:
+  id: spiffe://example.org/ns/builds/sa/ios-worker
+  auth_method: spiffe
+  spiffe_id: spiffe://example.org/ns/builds/sa/ios-worker
+protocol: ssh
+destination:
+  scheme: ssh
+  host: mac-1.example.ts.net
+  port: 22
+  dial: tailnet
+ssh:
+  request: auth-agent
+  user: p7

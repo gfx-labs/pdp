@@ -380,3 +380,67 @@ func assertRejected(t *testing.T, path string) {
 		t.Fatal("failed load returned a prospective snapshot")
 	}
 }
+
+const sshTestKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINtYrLIrHeJxUXawP1YkCGlx9e+pNyXY1H+O2S2vOZxU"
+
+func sshFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := newFixture(t)
+	f.doc["dialers"] = map[string]any{"tailnet": map[string]any{"socks5": "127.0.0.1:1055"}}
+	f.doc["ssh"] = map[string]any{"host_key_file": "state/ssh_host_key"}
+	f.doc["upstreams"] = []any{map[string]any{
+		"host": "mac.example.ts.net", "port": 22, "dial": "tailnet",
+		"ssh": map[string]any{"host_keys": []string{sshTestKey}},
+	}}
+	return f
+}
+
+func TestLoadSSHUpstream(t *testing.T) {
+	f := sshFixture(t)
+	loaded, err := config.Load(context.Background(), f.path(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer loaded.Close()
+	c := loaded.Config
+	if c.Dialers["tailnet"].Socks5 != "127.0.0.1:1055" || c.SSH.HostKeyFile != filepath.Join(f.dir, "state/ssh_host_key") {
+		t.Fatalf("dialers and ssh: %+v %+v", c.Dialers, c.SSH)
+	}
+	// The host may be named by a dialer that serves a tunnel too.
+	if u := c.Upstreams[0]; u.SSH.MaxConnections != 8 || u.Dial != "tailnet" || u.TLS != "intercept" {
+		t.Fatalf("upstream: %+v", u)
+	}
+}
+
+func TestLoadRejectsInvalidSSHConfiguration(t *testing.T) {
+	upstream := func(f *fixture) map[string]any { return f.doc["upstreams"].([]any)[0].(map[string]any) }
+	for name, change := range map[string]func(*fixture){
+		"no host keys":       func(f *fixture) { upstream(f)["ssh"] = map[string]any{"host_keys": []string{}} },
+		"bad host key":       func(f *fixture) { upstream(f)["ssh"] = map[string]any{"host_keys": []string{"not a key"}} },
+		"no port":            func(f *fixture) { delete(upstream(f), "port") },
+		"no host key file":   func(f *fixture) { delete(f.doc, "ssh") },
+		"unknown dialer":     func(f *fixture) { upstream(f)["dial"] = "elsewhere" },
+		"bad dialer address": func(f *fixture) { f.doc["dialers"] = map[string]any{"tailnet": map[string]any{"socks5": "nonsense"}} },
+		"ssh with tls":       func(f *fixture) { upstream(f)["tls"] = "tunnel" },
+		"ssh with binding":   func(f *fixture) { upstream(f)["binding"] = "binding" },
+		"ssh with schema":    func(f *fixture) { upstream(f)["schema"] = "x" },
+		"too many conns":     func(f *fixture) { upstream(f)["ssh"].(map[string]any)["max_connections"] = 5000 },
+		"dial on a web host": func(f *fixture) { delete(upstream(f), "ssh") },
+		"unknown ssh field":  func(f *fixture) { upstream(f)["ssh"].(map[string]any)["user"] = "p7" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := sshFixture(t)
+			change(f)
+			assertRejected(t, f.path(t))
+		})
+	}
+	t.Run("dial on a tunnel", func(t *testing.T) {
+		f := sshFixture(t)
+		f.doc["upstreams"] = []any{map[string]any{"host": "db.example.ts.net", "port": 5432, "tls": "tunnel", "dial": "tailnet"}}
+		loaded, err := config.Load(context.Background(), f.path(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		loaded.Close()
+	})
+}

@@ -1,0 +1,14 @@
+# Another workload of the namespace is refused at the CONNECT.
+version: pdp.authz/v2
+identity:
+  id: spiffe://example.org/ns/builds/sa/neighbor
+  auth_method: spiffe
+  spiffe_id: spiffe://example.org/ns/builds/sa/neighbor
+protocol: ssh
+destination:
+  scheme: ssh
+  host: mac-1.example.ts.net
+  port: 22
+  dial: tailnet
+ssh:
+  request: connect

@@ -1,0 +1,18 @@
+# A port forward.
+version: pdp.authz/v2
+identity:
+  id: spiffe://example.org/ns/builds/sa/ios-worker
+  auth_method: spiffe
+  spiffe_id: spiffe://example.org/ns/builds/sa/ios-worker
+protocol: ssh
+destination:
+  scheme: ssh
+  host: mac-1.example.ts.net
+  port: 22
+  dial: tailnet
+ssh:
+  request: direct-tcpip
+  user: p7
+  target:
+    host: localhost
+    port: 8081
