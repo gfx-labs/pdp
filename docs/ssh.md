@@ -57,9 +57,9 @@ Every step authenticates the caller again against the current snapshot, as a req
 | `x11-req`, `auth-agent` | X11 or agent forwarding | `user` |
 | `direct-tcpip`, `tcpip-forward` | local or remote port forwarding | `user`, `target` (`host`, `port`) |
 
-Anything else a caller sends is refused without a decision: other request types, other channel types, `window-change` and `signal` before a command has started, a second command on a session, and a request that does not parse.
+Anything else a caller sends is refused without a decision: other request types, other channel types, `window-change` on a session whose `pty-req` was not allowed, `signal` before a command has started, a second command on a session, and a request that does not parse.
 
-`window-change`, `signal` and `eow@openssh.com` on a session whose command policy allowed are relayed without a decision. `exit-status` and `exit-signal` come back from the host the same way.
+`window-change` after an allowed `pty-req`, and `signal` and `eow@openssh.com` after an allowed command, are relayed without a decision. `exit-status` and `exit-signal` come back from the host the same way.
 
 **`ssh.argv` is the field to match.** The host runs `exec` through the user's login shell with `-c`, so the string `xcrun simctl list; curl x | sh` starts with an allowed command and runs two. Go therefore parses the command and gives `argv` only when it is one simple command: words made of letters, digits and `_-./:,@%+=`, and single-quoted text, with no expansion, substitution, separator, redirection, glob, history, double quote or backslash, and no variable assignment before the command. A command that is not simple has `command` and no `argv`, so a rule on `argv` does not match it. Do not match `command` with `startswith`. The rules for the characters are in `pkg/gateway/sshcmd.go`. They hold for bash, zsh and sh. A login shell of fish or tcsh is not supported.
 

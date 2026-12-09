@@ -31,7 +31,7 @@ In `intercept` mode PDP answers `200`, then reads the first byte. `0x16` starts 
 
 Leaves are ECDSA P-256, valid for at most 24 hours, cached in an LRU of 1024 and replaced one hour before expiry. Without an `interception` section, `CONNECT` to anything but a tunnel upstream gets `403 interception_unavailable`.
 
-In `tunnel` mode Rego is asked with `protocol: "tunnel"`, scheme `tcp` and no `http`. After allow, PDP dials a pinned address and relays bytes both ways until either side closes or `stream_timeout` passes. An absolute-form or transparent request to a tunnel upstream is refused with `400`, because it would need the interception that entry turned off.
+In `tunnel` mode Rego is asked with `protocol: "tunnel"`, scheme `tcp` and no `http`. After allow, PDP dials a pinned address and relays bytes both ways until either side closes or `stream_timeout` passes. An absolute-form or transparent request to a tunnel upstream is refused with `400`, because it would need the interception that entry turned off. An absolute-form or transparent request to an SSH upstream is refused the same way.
 
 ## Policy input
 
@@ -47,7 +47,7 @@ The generic part is present on every request:
 }
 ```
 
-`protocol` is `http`, `websocket` or `tunnel`. `http` is absent for `tunnel`. `binding` is present only when a credential will be injected. `plugin`, `schema_digest`, `operations`, `graphql`, `http.path_params`, `http.normalized_query` and `http.body` are present only on an upstream with a schema.
+`protocol` is `http`, `websocket`, `tunnel` or `ssh`. `http` is absent for `tunnel` and `ssh`, and `ssh` (the step of an SSH session) is present only for `ssh`, with `destination.scheme` `ssh` and, for a host reached through a dialer, `destination.dial` and no `addresses`; see [ssh.md](ssh.md). `binding` is present only when a credential will be injected. `plugin`, `schema_digest`, `operations`, `graphql`, `http.path_params`, `http.normalized_query` and `http.body` are present only on an upstream with a schema.
 
 Policy is evaluated twice for a destination given by name:
 
