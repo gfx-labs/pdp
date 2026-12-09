@@ -485,16 +485,66 @@ func TestSSHHostKeyIsPinned(t *testing.T) {
 	wrong := r.upstrm
 	wrong.SSH = &SSHUpstream{HostKeys: []ssh.PublicKey{newSigner(t).PublicKey()}}
 	r.install(t, "ssh-wrong-key", sshPolicy, true, wrong)
-	if _, err := r.dial(t, "p7"); err == nil {
-		t.Fatal("login succeeded against a host key that is not pinned")
+	client, err := r.dial(t, "p7")
+	if err != nil {
+		t.Fatal(err)
 	}
-	events := r.waitAudit(t, 3)
+	// The login is the caller's and policy's. The host is dialed by the first
+	// session, and the caller reads why it failed.
+	if _, err = client.NewSession(); err == nil || !strings.Contains(err.Error(), "unexpected key") {
+		t.Fatalf("session against a host key that is not pinned: %v", err)
+	}
+	if _, commands, _ := r.host.seen(); len(commands) != 0 {
+		t.Fatalf("host commands: %v", commands)
+	}
+	events := r.waitAudit(t, 4)
 	var failed bool
 	for _, e := range events {
 		failed = failed || e.Outcome == "upstream_rejected"
 	}
 	if !failed {
 		t.Fatalf("no upstream_rejected event: %+v", events)
+	}
+}
+
+// A host that cannot be reached, as a tailnet node that is logged out, fails
+// closed with a reason the caller reads. The same connection works once the
+// host is reachable, with no new login.
+func TestSSHHostThatIsNotUpFailsClosedAndRecovers(t *testing.T) {
+	r := newSSHRig(t, Options{})
+	var down atomic.Bool
+	down.Store(true)
+	dial := r.g.opts.Dialers["tailnet"]
+	r.g.opts.Dialers["tailnet"] = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if down.Load() {
+			return nil, errors.New("proxy: general SOCKS server failure")
+		}
+		return dial(ctx, network, address)
+	}
+	client, err := r.dial(t, "p7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.NewSession(); err == nil || !strings.Contains(err.Error(), "cannot be reached") {
+		t.Fatalf("session while the host is down: %v", err)
+	}
+	down.Store(false)
+	session, err := client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	session.Stdout = &out
+	if err = session.Run("echo up"); err != nil || out.String() != "up\n" {
+		t.Fatalf("run after the host came up: %v %q", err, out.String())
+	}
+	events := r.waitAudit(t, 6)
+	var unavailable bool
+	for _, e := range events {
+		unavailable = unavailable || (e.Outcome == "upstream_unavailable" && e.Status == 502)
+	}
+	if !unavailable {
+		t.Fatalf("no upstream_unavailable event: %+v", events)
 	}
 }
 
