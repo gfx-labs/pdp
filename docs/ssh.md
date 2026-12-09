@@ -91,7 +91,7 @@ upstreams:
       max_connections: 4
 ```
 
-`max_connections` bounds the open SSH connections to one host. A connection holds up to ten sessions. `limits.stream_timeout` bounds the connection, so it also bounds the longest command. A `dial` entry may also be an `tls: tunnel` upstream, which relays any TCP protocol unread to a host the dialer reaches.
+`max_connections` bounds the open SSH connections to one host. A connection holds up to ten sessions. `limits.stream_timeout` bounds the connection, so it also bounds the longest command. A `dial` entry may also name a `tls: tunnel` upstream, which relays any TCP protocol unread to a host the dialer reaches.
 
 PDP's own host key is created on first start, so a workload cannot rely on a key it was given in advance. It does not need to: the workload reached PDP over mTLS, and `pdp forward --gateway-id` checks PDP's SPIFFE ID, so the SSH host key inside adds nothing. Use `StrictHostKeyChecking=no` and `UserKnownHostsFile=/dev/null` in the workload, or pin the key from the `ssh_host_key` log line.
 
