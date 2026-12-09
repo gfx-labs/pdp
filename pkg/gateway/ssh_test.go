@@ -741,3 +741,17 @@ func TestSSHStepsAuthenticateAgain(t *testing.T) {
 		t.Fatalf("no unauthenticated event: %+v", events)
 	}
 }
+
+// An HTTP request to an SSH upstream is refused. It would otherwise be dialed
+// to locally resolved addresses, past the dialer and the host keys.
+func TestSSHUpstreamRefusesPlainHTTP(t *testing.T) {
+	r := newSSHRig(t, Options{})
+	for _, target := range []string{"http://" + sshHostName + ":22/", "https://" + sshHostName + ":22/"} {
+		if status, _, _ := r.request(t, "GET", target, "", http.Header{}); status != 400 {
+			t.Errorf("%s: status=%d", target, status)
+		}
+	}
+	if len(r.lookups) != 0 || r.dials.Load() != 0 {
+		t.Fatalf("lookups=%v dials=%d", r.lookups, r.dials.Load())
+	}
+}

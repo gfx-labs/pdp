@@ -45,9 +45,10 @@ func (u *upstream) candidate(h http.Header, body []byte) *binding {
 func (x *exchange) request(identity auth.Identity, dest destination) {
 	g, r := x.g, x.r
 	up := x.s.upstreams[dest.key()]
-	if up != nil && up.Tunnel {
-		// A tunnel upstream is opaque by configuration. Reading it would need
-		// the interception this entry turned off.
+	if up != nil && (up.Tunnel || up.SSH != nil) {
+		// A tunnel upstream is opaque by configuration, and an SSH upstream
+		// is reached only through CONNECT, where its dialer and host keys
+		// apply. HTTP bytes never go to either.
 		x.fail(http.StatusBadRequest, "invalid_request")
 		return
 	}
