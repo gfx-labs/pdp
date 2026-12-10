@@ -433,6 +433,58 @@ func TestSSHDeniedSteps(t *testing.T) {
 	}
 }
 
+// A refused exec, shell or subsystem ends the channel: the server closes it
+// after the reply, so a client that waits for that (and a caller that holds a
+// slot until then) does not wait for stream_timeout.
+func TestSSHRefusedProgramClosesTheChannel(t *testing.T) {
+	r := newSSHRig(t, Options{})
+	client, err := r.dial(t, "p7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	for _, tc := range []struct {
+		name, kind string
+		payload    []byte
+	}{
+		{"denied exec", "exec", ssh.Marshal(struct{ Command string }{"id"})},
+		{"malformed exec", "exec", []byte{1}},
+		{"shell", "shell", nil},
+		{"subsystem", "subsystem", ssh.Marshal(struct{ Name string }{"sftp"})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channel, requests, err := client.OpenChannel("session", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go ssh.DiscardRequests(requests)
+			ok, err := channel.SendRequest(tc.kind, true, tc.payload)
+			if err != nil || ok {
+				t.Fatalf("request: %v %v, want a refusal", ok, err)
+			}
+			done := make(chan struct{})
+			go func() {
+				_, _ = io.Copy(io.Discard, channel) // ends when the server closes the channel
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("the channel stayed open after the refusal")
+			}
+			// The connection is still good for the next session.
+			session, err := client.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			session.Close()
+		})
+	}
+	if _, commands, _ := r.host.seen(); len(commands) != 0 {
+		t.Fatalf("the host ran %q", commands)
+	}
+}
+
 // Policy allows these, and the host's reply decides.
 func TestSSHAllowedRequestsAreRelayed(t *testing.T) {
 	r := newSSHRig(t, Options{})

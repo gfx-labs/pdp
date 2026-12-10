@@ -450,7 +450,7 @@ func (st *sshSession) session(channel ssh.Channel, requests <-chan *ssh.Request,
 				var m struct{ Command string }
 				if ssh.Unmarshal(request.Payload, &m) != nil || m.Command == "" || len(m.Command) > maxSSHCommand || !utf8.ValidString(m.Command) || strings.ContainsRune(m.Command, 0) {
 					st.note(&policy.SSHInput{User: user, Request: policy.SSHExec}, "invalid_request", http.StatusBadRequest)
-					st.reply(request, false)
+					st.refuse(request, channel)
 					continue
 				}
 				input = &policy.SSHInput{User: user, Request: policy.SSHExec, Command: m.Command}
@@ -462,7 +462,7 @@ func (st *sshSession) session(channel ssh.Channel, requests <-chan *ssh.Request,
 				var m struct{ Name string }
 				if ssh.Unmarshal(request.Payload, &m) != nil || m.Name == "" || len(m.Name) > maxSSHEnvName || !safeLabel(m.Name) {
 					st.note(&policy.SSHInput{User: user, Request: policy.SSHSubsystem}, "invalid_request", http.StatusBadRequest)
-					st.reply(request, false)
+					st.refuse(request, channel)
 					continue
 				}
 				input, payload = &policy.SSHInput{User: user, Request: policy.SSHSubsystem, Subsystem: m.Name}, ssh.Marshal(m)
@@ -521,6 +521,8 @@ func (st *sshSession) session(channel ssh.Channel, requests <-chan *ssh.Request,
 		if !st.decide(input, true) {
 			if request.Type == "exec" || request.Type == "shell" || request.Type == "subsystem" {
 				_, _ = io.WriteString(channel.Stderr(), "pdp: denied by policy\r\n")
+				st.refuse(request, channel)
+				continue
 			}
 			st.reply(request, false)
 			continue
@@ -529,6 +531,12 @@ func (st *sshSession) session(channel ssh.Channel, requests <-chan *ssh.Request,
 		if err != nil {
 			st.reply(request, false)
 			return
+		}
+		if !accepted && (request.Type == "exec" || request.Type == "shell" || request.Type == "subsystem") {
+			// The host refused the program: the session is over, and says so.
+			_, _ = io.WriteString(channel.Stderr(), "pdp: the host refused the request\r\n")
+			st.refuse(request, channel)
+			continue
 		}
 		if accepted {
 			switch request.Type {
@@ -543,6 +551,17 @@ func (st *sshSession) session(channel ssh.Channel, requests <-chan *ssh.Request,
 		}
 		st.reply(request, accepted)
 	}
+}
+
+// refuse answers a request that starts the session's one program (exec, shell
+// or subsystem) with no, and then closes the channel, because there is nothing
+// else this channel can do: a client waits for the server to close it, and a
+// caller that holds the connection otherwise holds a slot until stream_timeout.
+// The close goes after the reply on the same connection, so the caller reads the
+// refusal and the reason first, and its own close ends the request loop.
+func (st *sshSession) refuse(request *ssh.Request, channel ssh.Channel) {
+	st.reply(request, false)
+	_ = channel.Close()
 }
 
 func (st *sshSession) reply(request *ssh.Request, ok bool) {
