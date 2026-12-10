@@ -94,9 +94,11 @@ func knownHosts(t *testing.T, r *sshRig) string {
 
 func marshalKey(key ssh.PublicKey) []byte { return ssh.MarshalAuthorizedKey(key) }
 
-// A step PDP refuses ends the session, so the client exits at once. OpenSSH
-// waits for the server to close the channel after a refused exec, and it does
-// so with a standard input that stays open, as a caller's pipe does.
+// A refused exec, shell or subsystem ends the session for an unmodified OpenSSH
+// client with a standard input that stays open, as a caller's pipe does: it
+// exits non-zero at once and the host runs nothing. OpenSSH 10 gives up by
+// itself at a refused request of its primary session, so this guards that and
+// does not show the missing close: TestSSHRefusedProgramClosesTheChannel does.
 func TestSSHDeniedExecClosesTheChannelForOpenSSH(t *testing.T) {
 	sshPath, err := exec.LookPath("ssh")
 	if err != nil {
