@@ -118,6 +118,14 @@ func (h *fakeHost) serve(conn net.Conn, config *ssh.ServerConfig) {
 				var m struct{ Command string }
 				_ = ssh.Unmarshal(r.Payload, &m)
 				h.note(&h.commands, m.Command)
+				if m.Command == "cat refused" {
+					// A host that refuses a command policy allowed, and keeps the
+					// channel open as a host may.
+					if r.WantReply {
+						_ = r.Reply(false, nil)
+					}
+					continue
+				}
 				if r.WantReply {
 					_ = r.Reply(true, nil)
 				}
@@ -430,6 +438,66 @@ func TestSSHDeniedSteps(t *testing.T) {
 	}
 	if _, _, requests := r.host.seen(); len(requests) != 1 {
 		t.Errorf("the host received requests %v, want only the one exec", requests)
+	}
+}
+
+// A refused exec, shell or subsystem ends the channel: the server closes it
+// after the reply, so a client that waits for that (and a caller that holds a
+// slot until then) does not wait for stream_timeout.
+func TestSSHRefusedProgramClosesTheChannel(t *testing.T) {
+	r := newSSHRig(t, Options{})
+	client, err := r.dial(t, "p7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	for _, tc := range []struct {
+		name, kind string
+		payload    []byte
+		stderr     string // what the caller reads on standard error
+	}{
+		{"denied exec", "exec", ssh.Marshal(struct{ Command string }{"id"}), "pdp: denied by policy\r\n"},
+		{"malformed exec", "exec", []byte{1}, ""},
+		{"shell", "shell", nil, "pdp: denied by policy\r\n"},
+		{"subsystem", "subsystem", ssh.Marshal(struct{ Name string }{"sftp"}), "pdp: denied by policy\r\n"},
+		// Policy allows it, and the host refuses.
+		{"host refuses", "exec", ssh.Marshal(struct{ Command string }{"cat refused"}), "pdp: the host refused the request\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channel, requests, err := client.OpenChannel("session", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go ssh.DiscardRequests(requests)
+			ok, err := channel.SendRequest(tc.kind, true, tc.payload)
+			if err != nil || ok {
+				t.Fatalf("request: %v %v, want a refusal", ok, err)
+			}
+			done := make(chan struct{})
+			var stderr []byte
+			go func() {
+				stderr, _ = io.ReadAll(channel.Stderr())
+				close(done)
+			}()
+			go func() { _, _ = io.Copy(io.Discard, channel) }()
+			select {
+			case <-done: // both end when the server closes the channel
+			case <-time.After(2 * time.Second):
+				t.Fatal("the channel stayed open after the refusal")
+			}
+			if string(stderr) != tc.stderr {
+				t.Errorf("standard error %q, want %q", stderr, tc.stderr)
+			}
+			// The connection is still good for the next session.
+			session, err := client.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			session.Close()
+		})
+	}
+	if _, commands, _ := r.host.seen(); len(commands) != 1 || commands[0] != "cat refused" {
+		t.Fatalf("the host was asked %q, want only the command it refused", commands)
 	}
 }
 

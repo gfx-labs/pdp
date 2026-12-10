@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -92,3 +93,72 @@ func knownHosts(t *testing.T, r *sshRig) string {
 }
 
 func marshalKey(key ssh.PublicKey) []byte { return ssh.MarshalAuthorizedKey(key) }
+
+// A refused exec, shell or subsystem ends the session for an unmodified OpenSSH
+// client with a standard input that stays open, as a caller's pipe does: it
+// exits non-zero at once and the host runs nothing. OpenSSH 10 gives up by
+// itself at a refused request of its primary session, so this guards that and
+// does not show the missing close: TestSSHRefusedProgramClosesTheChannel does.
+func TestSSHDeniedExecClosesTheChannelForOpenSSH(t *testing.T) {
+	sshPath, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("no ssh client")
+	}
+	r := newSSHRig(t, Options{})
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"exec", []string{"id"}},
+		{"second command", []string{"echo hi; id"}},
+		{"shell", nil},
+		{"subsystem", []string{"-s", "sftp"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{
+				"-F", "none", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + knownHosts(t, r),
+				"-o", "ProxyCommand=" + self, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "PreferredAuthentications=none",
+				"-l", "p7"}
+			if tc.name == "subsystem" {
+				args = append(args, "-s", sshHostName, "sftp")
+			} else {
+				args = append(args, sshHostName)
+				args = append(args, tc.args...)
+			}
+			cmd := exec.Command(sshPath, args...)
+			cmd.Env = append(os.Environ(), "PDP_TEST_PROXY_SOCKET="+r.socket, "PDP_TEST_PROXY_TARGET="+sshHostName+":22")
+			// A pipe whose write end this test holds: standard input never ends.
+			stdin, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Close()
+			defer stdin.Close()
+			cmd.Stdin = stdin
+			var out strings.Builder
+			cmd.Stdout, cmd.Stderr = &out, &out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatalf("a refused request exited 0: %q", out.String())
+				}
+			case <-time.After(3 * time.Second):
+				_ = cmd.Process.Kill()
+				<-done
+				t.Fatalf("the client was still waiting after a refused request: %q", out.String())
+			}
+		})
+	}
+	if _, commands, _ := r.host.seen(); len(commands) != 0 {
+		t.Fatalf("the host ran %q", commands)
+	}
+}
